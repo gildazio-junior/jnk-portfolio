@@ -1,0 +1,144 @@
+---
+import Base from '../layouts/Base.astro';
+
+// Sites criados pela JNK. Para incluir um novo, copie um item da lista.
+// status: texto curto exibido no selo (ex.: 'Prévia', 'No ar')
+const sites = [
+	{
+		name: 'Nara Nakano | Tricologia',
+		url: 'https://naranakano.jnktecnologia.com.br',
+		status: 'Prévia',
+		description:
+			'Site institucional de uma tricologista, com apresentação da profissional, tratamentos, linha de produtos (próprios e indicados), localização, dúvidas frequentes e agendamento pelo WhatsApp.',
+		tags: ['HTML/CSS/JS', 'Cloudflare Pages', 'GitHub', 'Responsivo'],
+	},
+];
+---
+
+<Base
+	title="Sites"
+	description="Sites desenvolvidos pela JNK Serviços de Tecnologia."
+>
+	<div class="wrap">
+		<div class="page-head">
+			<h1>Sites</h1>
+			<p>Sites que desenvolvo e publico na Cloudflare. Clique na prévia para abrir o site completo.</p>
+		</div>
+		<div class="list">
+			{
+				sites.map((s) => (
+					<article class="card site-card">
+						<a class="preview" href={s.url} target="_blank" rel="noopener" aria-label={'Abrir ' + s.name}>
+							<div class="browser">
+								<span></span><span></span><span></span>
+								<em>{s.url.replace('https://', '')}</em>
+							</div>
+							<div class="frame">
+								<iframe src={s.url} title={'Prévia de ' + s.name} loading="lazy" tabindex="-1" aria-hidden="true"></iframe>
+							</div>
+						</a>
+						<div class="info">
+							<span class="eyebrow">{s.status}</span>
+							<h2>{s.name}</h2>
+							<p>{s.description}</p>
+							<div class="tags">
+								{s.tags.map((t) => (
+									<span class="tag">{t}</span>
+								))}
+							</div>
+							<div class="btns">
+								<a class="btn primary" href={s.url} target="_blank" rel="noopener">Abrir site</a>
+							</div>
+						</div>
+					</article>
+				))
+			}
+		</div>
+	</div>
+</Base>
+<style>
+	.list {
+		display: grid;
+		gap: 24px;
+		padding-bottom: 64px;
+	}
+	.site-card {
+		display: grid;
+		grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+		gap: 28px;
+		align-items: center;
+		padding: 20px;
+	}
+	.preview {
+		display: block;
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		overflow: hidden;
+		text-decoration: none;
+		transition: border-color 0.15s, transform 0.15s;
+	}
+	.preview:hover {
+		border-color: var(--accent);
+		transform: translateY(-2px);
+	}
+	.browser {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 8px 12px;
+		background: var(--code-bg);
+		border-bottom: 1px solid var(--line);
+	}
+	.browser span {
+		width: 9px;
+		height: 9px;
+		border-radius: 50%;
+		background: var(--line);
+	}
+	.browser em {
+		font-style: normal;
+		font-size: 12px;
+		color: var(--muted);
+		margin-left: 8px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.frame {
+		position: relative;
+		aspect-ratio: 16 / 10;
+		overflow: hidden;
+		background: var(--surface);
+	}
+	.frame iframe {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 300%;
+		height: 300%;
+		border: 0;
+		transform: scale(0.3333);
+		transform-origin: 0 0;
+		pointer-events: none;
+	}
+	.info h2 {
+		margin: 0 0 8px;
+		font-size: 22px;
+	}
+	.info .eyebrow {
+		margin-bottom: 10px;
+	}
+	.info p {
+		margin: 0 0 16px;
+		color: var(--muted);
+		font-size: 15.5px;
+	}
+	.info .tags {
+		margin-bottom: 20px;
+	}
+	@media (max-width: 760px) {
+		.site-card {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+</style>
