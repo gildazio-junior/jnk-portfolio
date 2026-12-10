@@ -252,9 +252,11 @@ async function loadSecurity(token: string, zoneTag: string, period: PeriodKey) {
 	try {
 		const data = await gql(token, SECURITY_QUERY, { zoneTag, since: since.toISOString(), until: until.toISOString() });
 		const rows: any[] = data?.viewer?.zones?.[0]?.firewallEventsAdaptiveGroups ?? [];
-		return rows.map((r) => ({ action: r.dimensions.action, source: r.dimensions.source, count: r.count }));
-	} catch {
-		return null;
+		return { items: rows.map((r) => ({ action: r.dimensions.action, source: r.dimensions.source, count: r.count })), error: null };
+	} catch (err) {
+		const error = err instanceof Error ? err.message : String(err);
+		console.warn('metrics: eventos de segurança indisponíveis', error);
+		return { items: null, error };
 	}
 }
 
@@ -296,7 +298,7 @@ export const GET: APIRoute = async ({ locals, request }) => {
 			console.warn('metrics: dataset adaptativo indisponível, usando agregado diário', err);
 			traffic = await loadRollup(env.CF_API_TOKEN, env.CF_ZONE_ID, period);
 		}
-		const security = await loadSecurity(env.CF_API_TOKEN, env.CF_ZONE_ID, period);
+		const sec = await loadSecurity(env.CF_API_TOKEN, env.CF_ZONE_ID, period);
 		const until = new Date();
 		const res = json({
 			generatedAt: until.toISOString(),
@@ -310,7 +312,8 @@ export const GET: APIRoute = async ({ locals, request }) => {
 			type,
 			typeLabel: TYPES[type].label,
 			...traffic,
-			security,
+			security: sec.items,
+			securityError: sec.error,
 		});
 		await cache?.put(cacheKey, res.clone());
 		return res;
