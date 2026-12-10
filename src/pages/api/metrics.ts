@@ -98,6 +98,7 @@ query Security($zoneTag: string!, $since: Time!, $until: Time!) {
       firewallEventsAdaptive(limit: 1000, filter: { datetime_geq: $since, datetime_leq: $until }, orderBy: [datetime_DESC]) {
         action
         source
+        sampleInterval
       }
     }
   }
@@ -254,12 +255,12 @@ async function loadSecurity(token: string, zoneTag: string, period: PeriodKey) {
 	const since = new Date(until.getTime() - PERIODS[period].hours * 3600_000);
 	try {
 		const data = await gql(token, SECURITY_QUERY, { zoneTag, since: since.toISOString(), until: until.toISOString() });
-		const rows: { action: string; source: string }[] = data?.viewer?.zones?.[0]?.firewallEventsAdaptive ?? [];
+		const rows: { action: string; source: string; sampleInterval?: number }[] = data?.viewer?.zones?.[0]?.firewallEventsAdaptive ?? [];
 		const counts = new Map<string, { action: string; source: string; count: number }>();
 		for (const r of rows) {
 			const key = `${r.action}|${r.source}`;
 			const cur = counts.get(key) ?? { action: r.action, source: r.source, count: 0 };
-			cur.count++;
+			cur.count += r.sampleInterval ?? 1; // cada linha amostrada representa N eventos
 			counts.set(key, cur);
 		}
 		const items = [...counts.values()].sort((a, b) => b.count - a.count).slice(0, 20);
