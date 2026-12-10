@@ -134,6 +134,7 @@ import Base from '../layouts/Base.astro';
 		status: { code: number; requests: number }[];
 		contentTypes: { type: string; requests: number }[];
 		security: { action: string; source: string; count: number }[] | null;
+		securityTruncated?: boolean;
 		demo?: boolean;
 	};
 
@@ -408,7 +409,7 @@ import Base from '../layouts/Base.astro';
 			$('security-sub').textContent = 'Eventos do firewall indisponíveis para este período no plano atual.';
 			$('list-security').innerHTML = '';
 		} else {
-			$('security-sub').textContent = `Firewall (WAF, regras e proteções gerenciadas) por ação e origem — últimos ${d.period.label}. Não depende do tipo de requisição.`;
+			$('security-sub').textContent = `Firewall (WAF, regras e proteções gerenciadas) por ação e origem — últimos ${d.period.label}${d.securityTruncated ? ' (contagem dos 1.000 eventos mais recentes)' : ''}. Não depende do tipo de requisição.`;
 			hbars(
 				$('list-security'),
 				d.security.map((s) => ({ label: ACTIONS[s.action] ?? s.action, hint: s.source, value: s.count })),
