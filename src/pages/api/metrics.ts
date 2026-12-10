@@ -95,9 +95,9 @@ const SECURITY_QUERY = `
 query Security($zoneTag: string!, $since: Time!, $until: Time!) {
   viewer {
     zones(filter: { zoneTag: $zoneTag }) {
-      firewallEventsAdaptiveGroups(limit: 20, filter: { datetime_geq: $since, datetime_leq: $until }, orderBy: [count_DESC]) {
-        count
-        dimensions { action source }
+      firewallEventsAdaptive(limit: 1000, filter: { datetime_geq: $since, datetime_leq: $until }, orderBy: [datetime_DESC]) {
+        action
+        source
       }
     }
   }
@@ -246,17 +246,28 @@ async function loadRollup(token: string, zoneTag: string, period: PeriodKey) {
 	};
 }
 
+// No plano Free só existe o dataset de eventos individuais (firewallEventsAdaptive);
+// a contagem por ação/origem é feita aqui. Nenhum dado do evento (IP, caminho) sai do Worker.
+const SECURITY_LIMIT = 1000;
 async function loadSecurity(token: string, zoneTag: string, period: PeriodKey) {
 	const until = new Date();
 	const since = new Date(until.getTime() - PERIODS[period].hours * 3600_000);
 	try {
 		const data = await gql(token, SECURITY_QUERY, { zoneTag, since: since.toISOString(), until: until.toISOString() });
-		const rows: any[] = data?.viewer?.zones?.[0]?.firewallEventsAdaptiveGroups ?? [];
-		return { items: rows.map((r) => ({ action: r.dimensions.action, source: r.dimensions.source, count: r.count })), error: null };
+		const rows: { action: string; source: string }[] = data?.viewer?.zones?.[0]?.firewallEventsAdaptive ?? [];
+		const counts = new Map<string, { action: string; source: string; count: number }>();
+		for (const r of rows) {
+			const key = `${r.action}|${r.source}`;
+			const cur = counts.get(key) ?? { action: r.action, source: r.source, count: 0 };
+			cur.count++;
+			counts.set(key, cur);
+		}
+		const items = [...counts.values()].sort((a, b) => b.count - a.count).slice(0, 20);
+		return { items, truncated: rows.length >= SECURITY_LIMIT, error: null };
 	} catch (err) {
 		const error = err instanceof Error ? err.message : String(err);
 		console.warn('metrics: eventos de segurança indisponíveis', error);
-		return { items: null, error };
+		return { items: null, truncated: false, error };
 	}
 }
 
@@ -313,6 +324,7 @@ export const GET: APIRoute = async ({ locals, request }) => {
 			typeLabel: TYPES[type].label,
 			...traffic,
 			security: sec.items,
+			securityTruncated: sec.truncated,
 			securityError: sec.error,
 		});
 		await cache?.put(cacheKey, res.clone());
