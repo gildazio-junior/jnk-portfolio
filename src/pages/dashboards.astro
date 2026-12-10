@@ -1,0 +1,627 @@
+---
+import Base from '../layouts/Base.astro';
+
+// Página estática: os números vêm de /api/metrics (GraphQL Analytics API da Cloudflare),
+// buscados no navegador. Para ver o layout sem token, abra /dashboards?demo=1.
+---
+
+<Base
+	title="Dashboards"
+	description="Observabilidade ao vivo deste site: tráfego, cache, países, status HTTP e segurança, direto da API de analytics da Cloudflare."
+>
+	<div class="wrap">
+		<div class="page-head">
+			<span class="eyebrow">Ao vivo · Cloudflare</span>
+			<h1>Dashboards</h1>
+			<p>
+				Este site roda na Cloudflare, e estes painéis mostram o que a borda está vendo: tráfego, cache, origem
+				dos acessos, respostas HTTP e eventos de segurança. Os dados vêm da GraphQL Analytics API, passam por
+				um Worker com token só de leitura e são atualizados a cada 15 minutos.
+			</p>
+		</div>
+
+		<p id="dash-status" class="meta" role="status">Carregando dados da Cloudflare…</p>
+
+		<div id="dash" hidden>
+			<div class="kpis" id="kpis"></div>
+
+			<section class="card panel">
+				<div class="panel-head">
+					<div>
+						<h2>Requisições por dia</h2>
+						<p class="meta">Últimos 30 dias, separando o que saiu do cache da borda do que foi até a origem.</p>
+					</div>
+					<div class="legend" aria-hidden="true">
+						<span><i class="sw sw-1"></i>Sem cache</span>
+						<span><i class="sw sw-2"></i>Servidas do cache</span>
+					</div>
+				</div>
+				<div class="chart" id="chart-requests"></div>
+				<details class="no-print">
+					<summary>Ver dados em tabela</summary>
+					<div class="table-wrap"><table id="table-daily"></table></div>
+				</details>
+			</section>
+
+			<section class="card panel">
+				<h2>Visitantes únicos por dia</h2>
+				<p class="meta">IPs distintos por dia, como a Cloudflare conta. Inclui robôs e rastreadores.</p>
+				<div class="chart" id="chart-uniques"></div>
+			</section>
+
+			<div class="two">
+				<section class="card panel">
+					<h2>Países de origem</h2>
+					<p class="meta">Top 10 por requisições, 30 dias.</p>
+					<div id="list-countries" class="hbars"></div>
+				</section>
+				<section class="card panel">
+					<h2>Status HTTP</h2>
+					<p class="meta">Respostas entregues pela borda, 30 dias.</p>
+					<div id="list-status" class="hbars"></div>
+				</section>
+			</div>
+
+			<section class="card panel">
+				<h2>Segurança</h2>
+				<p class="meta" id="security-sub">Eventos do firewall (WAF, regras e proteções gerenciadas) por ação e origem.</p>
+				<div id="list-security" class="hbars"></div>
+			</section>
+
+			<section class="card panel how">
+				<h2>Como funciona</h2>
+				<ul>
+					<li>
+						Um endpoint no próprio Worker do site consulta a <strong>GraphQL Analytics API</strong> com um token
+						de leitura restrito a este domínio.
+					</li>
+					<li>
+						Só números agregados saem dali — nenhum IP ou dado de visitante é exposto.
+					</li>
+					<li>
+						A resposta fica no <strong>cache da Cloudflare por 15 minutos</strong>, para não estourar o limite de
+						consultas da API.
+					</li>
+					<li>Os gráficos são SVG desenhados no navegador, sem bibliotecas externas.</li>
+				</ul>
+				<p class="meta" id="generated"></p>
+			</section>
+		</div>
+	</div>
+	<div id="tip" class="tip" role="tooltip" hidden></div>
+</Base>
+
+<script>
+	type Daily = {
+		date: string;
+		requests: number;
+		cachedRequests: number;
+		pageViews: number;
+		uniques: number;
+		threats: number;
+		bytes: number;
+	};
+	type Metrics = {
+		generatedAt: string;
+		period: { from: string; to: string };
+		totals: {
+			requests: number;
+			cachedRequests: number;
+			bytes: number;
+			cachedBytes: number;
+			pageViews: number;
+			threats: number;
+			uniques: number;
+		};
+		daily: Daily[];
+		countries: { code: string; requests: number; threats: number }[];
+		status: { code: number; requests: number }[];
+		security: { window: string; items: { action: string; source: string; count: number }[] } | null;
+		demo?: boolean;
+	};
+
+	const $ = (id: string) => document.getElementById(id)!;
+	const nf = new Intl.NumberFormat('pt-BR');
+	const compact = new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 });
+	const pct = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 });
+	let regionNames: Intl.DisplayNames | null = null;
+	try {
+		regionNames = new Intl.DisplayNames(['pt-BR'], { type: 'region' });
+	} catch {}
+	const countryName = (code: string) => {
+		if (!code || code === 'XX' || code === 'T1') return code === 'T1' ? 'Rede Tor' : 'Desconhecido';
+		try {
+			return regionNames?.of(code) ?? code;
+		} catch {
+			return code;
+		}
+	};
+	const shortDate = (iso: string) => {
+		const [, m, d] = iso.split('-');
+		return `${d}/${m}`;
+	};
+	const bytes = (n: number) => {
+		const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+		let i = 0;
+		while (n >= 1024 && i < u.length - 1) {
+			n /= 1024;
+			i++;
+		}
+		return `${n.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ${u[i]}`;
+	};
+	const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+	const ACTIONS: Record<string, string> = {
+		block: 'Bloqueado',
+		challenge: 'Desafio',
+		managed_challenge: 'Desafio gerenciado',
+		jschallenge: 'Desafio JS',
+		js_challenge: 'Desafio JS',
+		challenge_solved: 'Desafio resolvido',
+		managed_challenge_skipped: 'Desafio dispensado',
+		log: 'Registrado',
+		skip: 'Ignorado',
+		allow: 'Permitido',
+		connection_close: 'Conexão encerrada',
+	};
+	const statusClass = (c: number) =>
+		c >= 500 ? 'erro do servidor' : c >= 400 ? 'erro do cliente' : c >= 300 ? 'redirecionamento' : c >= 200 ? 'sucesso' : '';
+
+	// ---------- tooltip ----------
+	const tip = $('tip');
+	function showTip(html: string, x: number, y: number) {
+		tip.innerHTML = html;
+		tip.hidden = false;
+		const r = tip.getBoundingClientRect();
+		const left = Math.min(Math.max(8, x - r.width / 2), window.innerWidth - r.width - 8);
+		tip.style.left = `${left}px`;
+		tip.style.top = `${Math.max(8, y - r.height - 12)}px`;
+	}
+	const hideTip = () => (tip.hidden = true);
+
+	// ---------- gráfico de barras verticais (1 ou 2 séries empilhadas) ----------
+	function niceMax(v: number) {
+		if (v <= 0) return 1;
+		const p = Math.pow(10, Math.floor(Math.log10(v)));
+		return [1, 2, 2.5, 5, 10].map((m) => m * p).find((m) => m >= v)!;
+	}
+
+	function barChart(
+		el: HTMLElement,
+		days: Daily[],
+		series: { key: (d: Daily) => number; cls: string; label: string }[],
+		tipFor: (d: Daily) => string,
+	) {
+		const draw = () => {
+			const W = Math.max(280, el.clientWidth);
+			const H = 220;
+			const m = { t: 12, r: 8, b: 26, l: 44 };
+			const iw = W - m.l - m.r;
+			const ih = H - m.t - m.b;
+			const totals = days.map((d) => series.reduce((s, se) => s + se.key(d), 0));
+			const max = niceMax(Math.max(0, ...totals));
+			const step = iw / Math.max(1, days.length);
+			const bw = Math.max(2, Math.min(22, step - 2));
+			const y = (v: number) => m.t + ih - (v / max) * ih;
+
+			let svg = `<svg width="${W}" height="${H}" role="img" aria-label="${esc(series.map((s) => s.label).join(' e '))} por dia">`;
+			for (let i = 0; i <= 4; i++) {
+				const v = (max / 4) * i;
+				svg += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}"/>`;
+				svg += `<text class="axis" x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${compact.format(v)}</text>`;
+			}
+			const every = Math.ceil(days.length / Math.max(2, Math.floor(iw / 56)));
+			days.forEach((d, i) => {
+				const cx = m.l + step * i + step / 2;
+				let base = 0;
+				series.forEach((se, si) => {
+					const v = se.key(d);
+					if (v <= 0) return;
+					const top = y(base + v);
+					const h = y(base) - top - (base > 0 ? 2 : 0); // 2px de respiro entre segmentos
+					const isTop = si === series.length - 1 || series.slice(si + 1).every((s2) => s2.key(d) <= 0);
+					if (h > 0) {
+						const r = isTop ? Math.min(4, bw / 2, h) : 0;
+						svg += `<path class="${se.cls}" d="${roundTop(cx - bw / 2, top, bw, h, r)}"/>`;
+					}
+					base += v;
+				});
+				const last = i === days.length - 1;
+				if ((i % every === 0 && days.length - 1 - i >= every) || last) {
+					const anchor = last ? 'end' : 'middle';
+					const tx = last ? Math.min(cx + bw / 2, W - m.r) : cx;
+					svg += `<text class="axis" x="${tx}" y="${H - 8}" text-anchor="${anchor}">${shortDate(d.date)}</text>`;
+				}
+				svg += `<rect class="hit" data-i="${i}" x="${m.l + step * i}" y="${m.t}" width="${step}" height="${ih}"/>`;
+			});
+			svg += `<line class="base" x1="${m.l}" x2="${W - m.r}" y1="${y(0)}" y2="${y(0)}"/></svg>`;
+			el.innerHTML = svg;
+
+			el.querySelectorAll<SVGRectElement>('.hit').forEach((r) => {
+				const d = days[Number(r.dataset.i)];
+				const move = (e: PointerEvent) => showTip(tipFor(d), e.clientX, e.clientY);
+				r.addEventListener('pointermove', move);
+				r.addEventListener('pointerenter', move);
+				r.addEventListener('pointerleave', hideTip);
+			});
+		};
+		draw();
+		new ResizeObserver(() => draw()).observe(el);
+	}
+
+	function roundTop(x: number, y: number, w: number, h: number, r: number) {
+		if (r <= 0) return `M${x},${y}h${w}v${h}h${-w}z`;
+		return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}z`;
+	}
+
+	// ---------- barras horizontais em HTML ----------
+	function hbars(el: HTMLElement, rows: { label: string; hint?: string; value: number; extra?: string }[], empty: string) {
+		if (!rows.length) {
+			el.innerHTML = `<p class="empty">${esc(empty)}</p>`;
+			return;
+		}
+		const max = Math.max(...rows.map((r) => r.value));
+		const total = rows.reduce((s, r) => s + r.value, 0);
+		el.innerHTML = rows
+			.map(
+				(r) => `<div class="hrow" tabindex="0">
+					<div class="hlabel">${esc(r.label)}${r.hint ? ` <span class="hint">${esc(r.hint)}</span>` : ''}</div>
+					<div class="htrack"><div class="hbar" style="width:${Math.max(1.5, (r.value / max) * 100)}%"></div></div>
+					<div class="hval">${nf.format(r.value)} <span class="hint">${pct.format(r.value / total)}</span></div>
+				</div>`,
+			)
+			.join('');
+	}
+
+	function render(d: Metrics) {
+		const t = d.totals;
+		const days = d.daily.length || 1;
+		const kpis = [
+			{ label: 'Requisições', value: compact.format(t.requests), note: '30 dias' },
+			{ label: 'Visitantes únicos', value: compact.format(Math.round(t.uniques / days)), note: 'média por dia' },
+			{ label: 'Taxa de cache', value: t.requests ? pct.format(t.cachedRequests / t.requests) : '—', note: 'das requisições' },
+			{ label: 'Banda servida', value: bytes(t.bytes), note: `${t.bytes ? pct.format(t.cachedBytes / t.bytes) : '—'} do cache` },
+			{ label: 'Ameaças', value: nf.format(t.threats), note: 'barradas pela borda' },
+		];
+		$('kpis').innerHTML = kpis
+			.map((k) => `<div class="card kpi"><div class="kl">${k.label}</div><div class="kv">${k.value}</div><div class="kn">${k.note}</div></div>`)
+			.join('');
+
+		barChart(
+			$('chart-requests'),
+			d.daily,
+			[
+				{ key: (x) => x.requests - x.cachedRequests, cls: 's1', label: 'Requisições sem cache' },
+				{ key: (x) => x.cachedRequests, cls: 's2', label: 'Requisições servidas do cache' },
+			],
+			(x) =>
+				`<strong>${shortDate(x.date)}</strong><br>${nf.format(x.requests)} requisições<br>` +
+				`${nf.format(x.cachedRequests)} do cache (${x.requests ? pct.format(x.cachedRequests / x.requests) : '—'})`,
+		);
+		barChart(
+			$('chart-uniques'),
+			d.daily,
+			[{ key: (x) => x.uniques, cls: 's1', label: 'Visitantes únicos' }],
+			(x) => `<strong>${shortDate(x.date)}</strong><br>${nf.format(x.uniques)} visitantes únicos<br>${nf.format(x.pageViews)} páginas vistas`,
+		);
+
+		$('table-daily').innerHTML =
+			'<thead><tr><th>Dia</th><th>Requisições</th><th>Do cache</th><th>Visitantes únicos</th><th>Páginas vistas</th><th>Ameaças</th></tr></thead><tbody>' +
+			d.daily
+				.map(
+					(x) =>
+						`<tr><td>${shortDate(x.date)}</td><td>${nf.format(x.requests)}</td><td>${nf.format(x.cachedRequests)}</td><td>${nf.format(x.uniques)}</td><td>${nf.format(x.pageViews)}</td><td>${nf.format(x.threats)}</td></tr>`,
+				)
+				.join('') +
+			'</tbody>';
+
+		hbars(
+			$('list-countries'),
+			d.countries.map((c) => ({ label: countryName(c.code), value: c.requests })),
+			'Sem dados de país no período.',
+		);
+		hbars(
+			$('list-status'),
+			d.status.map((s) => ({ label: String(s.code), hint: statusClass(s.code), value: s.requests })),
+			'Sem dados de status no período.',
+		);
+
+		if (!d.security) {
+			$('security-sub').textContent = 'Eventos do firewall indisponíveis para este plano no momento.';
+			$('list-security').innerHTML = '';
+		} else {
+			$('security-sub').textContent = `Eventos do firewall (WAF, regras e proteções gerenciadas) por ação e origem — últimos ${d.security.window}.`;
+			hbars(
+				$('list-security'),
+				d.security.items.map((s) => ({ label: ACTIONS[s.action] ?? s.action, hint: s.source, value: s.count })),
+				`Nenhum evento de segurança nos últimos ${d.security.window}. Tráfego tranquilo.`,
+			);
+		}
+
+		const when = new Date(d.generatedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+		$('generated').textContent = d.demo
+			? 'Dados de exemplo (modo demonstração).'
+			: `Dados consultados em ${when}. Período: ${shortDate(d.period.from)} a ${shortDate(d.period.to)}.`;
+		$('dash-status').textContent = d.demo ? 'Modo demonstração: os números abaixo são fictícios.' : '';
+		$('dash-status').hidden = !d.demo;
+		$('dash').hidden = false;
+	}
+
+	// Dados fictícios só para visualizar o layout (/dashboards?demo=1).
+	function demoData(): Metrics {
+		const daily: Daily[] = [];
+		const now = Date.now();
+		for (let i = 29; i >= 0; i--) {
+			const date = new Date(now - i * 86400000).toISOString().slice(0, 10);
+			const requests = Math.round(300 + 200 * Math.sin(i / 3) ** 2 + ((i * 37) % 90));
+			const uniques = Math.round(requests / 9);
+			daily.push({ date, requests, cachedRequests: Math.round(requests * 0.62), pageViews: uniques * 2, uniques, threats: i % 6 === 0 ? 3 : 0, bytes: requests * 48000 });
+		}
+		const sum = (f: (d: Daily) => number) => daily.reduce((s, d) => s + f(d), 0);
+		return {
+			demo: true,
+			generatedAt: new Date().toISOString(),
+			period: { from: daily[0].date, to: daily[daily.length - 1].date },
+			totals: {
+				requests: sum((d) => d.requests),
+				cachedRequests: sum((d) => d.cachedRequests),
+				bytes: sum((d) => d.bytes),
+				cachedBytes: Math.round(sum((d) => d.bytes) * 0.7),
+				pageViews: sum((d) => d.pageViews),
+				threats: sum((d) => d.threats),
+				uniques: sum((d) => d.uniques),
+			},
+			daily,
+			countries: [
+				{ code: 'BR', requests: 6200, threats: 0 },
+				{ code: 'US', requests: 3100, threats: 4 },
+				{ code: 'DE', requests: 640, threats: 2 },
+				{ code: 'NL', requests: 410, threats: 0 },
+				{ code: 'SG', requests: 220, threats: 1 },
+				{ code: 'XX', requests: 90, threats: 0 },
+			],
+			status: [
+				{ code: 200, requests: 8400 },
+				{ code: 304, requests: 1300 },
+				{ code: 404, requests: 610 },
+				{ code: 301, requests: 240 },
+				{ code: 403, requests: 18 },
+			],
+			security: {
+				window: '30 dias',
+				items: [
+					{ action: 'managed_challenge', source: 'botFight', count: 14 },
+					{ action: 'block', source: 'firewallManaged', count: 6 },
+				],
+			},
+		};
+	}
+
+	async function load() {
+		if (new URLSearchParams(location.search).has('demo')) return render(demoData());
+		try {
+			const res = await fetch('/api/metrics');
+			const body = await res.json();
+			if (!res.ok || body.error) throw new Error(body.error || `HTTP ${res.status}`);
+			render(body as Metrics);
+		} catch (e) {
+			$('dash-status').textContent = `Não foi possível carregar os dashboards agora. ${(e as Error).message}`;
+		}
+	}
+	load();
+</script>
+
+<style>
+	.panel {
+		margin-bottom: 20px;
+	}
+	.panel h2 {
+		margin: 0 0 4px;
+		font-size: 20px;
+	}
+	.panel > .meta,
+	.panel-head .meta {
+		margin: 0 0 14px;
+	}
+	.panel-head {
+		display: flex;
+		justify-content: space-between;
+		gap: 12px;
+		flex-wrap: wrap;
+	}
+	.kpis {
+		display: grid;
+		gap: 14px;
+		grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+		margin-bottom: 20px;
+	}
+	:global(.kpi) {
+		padding: 18px 20px;
+	}
+	:global(.kl) {
+		color: var(--muted);
+		font-size: 14px;
+	}
+	:global(.kv) {
+		font-size: 30px;
+		font-weight: 700;
+		letter-spacing: -0.5px;
+		line-height: 1.25;
+		font-variant-numeric: tabular-nums;
+	}
+	:global(.kn) {
+		color: var(--muted);
+		font-size: 13px;
+	}
+	.two {
+		display: grid;
+		gap: 20px;
+		grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+	}
+	.two .panel {
+		margin-bottom: 20px;
+	}
+
+	/* séries: mesmo matiz da marca, dois tons (parte/todo) */
+	:global(:root) {
+		--c1: #0f766e;
+		--c2: #7cc4bb;
+	}
+	@media (prefers-color-scheme: dark) {
+		:global(:root) {
+			--c1: #2dd4bf;
+			--c2: #1b6f66;
+		}
+	}
+	.legend {
+		display: flex;
+		gap: 14px;
+		font-size: 13px;
+		color: var(--muted);
+		align-items: center;
+	}
+	.sw {
+		display: inline-block;
+		width: 10px;
+		height: 10px;
+		border-radius: 3px;
+		margin-right: 6px;
+		vertical-align: -1px;
+	}
+	.sw-1 {
+		background: var(--c1);
+	}
+	.sw-2 {
+		background: var(--c2);
+	}
+	.chart {
+		width: 100%;
+		min-height: 220px;
+	}
+	.chart :global(svg) {
+		display: block;
+	}
+	.chart :global(.s1) {
+		fill: var(--c1);
+	}
+	.chart :global(.s2) {
+		fill: var(--c2);
+	}
+	.chart :global(.grid) {
+		stroke: var(--line);
+		stroke-width: 1;
+	}
+	.chart :global(.base) {
+		stroke: var(--muted);
+		stroke-width: 1;
+		opacity: 0.6;
+	}
+	.chart :global(.axis) {
+		fill: var(--muted);
+		font-size: 11px;
+		font-variant-numeric: tabular-nums;
+	}
+	.chart :global(.hit) {
+		fill: transparent;
+	}
+	.chart :global(.hit:hover) {
+		fill: color-mix(in srgb, var(--text) 6%, transparent);
+	}
+
+	.hbars :global(.hrow) {
+		display: grid;
+		grid-template-columns: minmax(110px, 38%) 1fr auto;
+		gap: 12px;
+		align-items: center;
+		padding: 6px 0;
+		font-size: 14.5px;
+	}
+	.hbars :global(.hlabel) {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.hbars :global(.htrack) {
+		height: 10px;
+	}
+	.hbars :global(.hbar) {
+		height: 100%;
+		background: var(--c1);
+		border-radius: 0 4px 4px 0;
+	}
+	.hbars :global(.hval) {
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+		white-space: nowrap;
+	}
+	.hbars :global(.hint) {
+		color: var(--muted);
+		font-size: 12.5px;
+	}
+	.hbars :global(.empty) {
+		color: var(--muted);
+		margin: 0;
+	}
+
+	@media (max-width: 560px) {
+		.hbars :global(.hrow) {
+			grid-template-columns: 1fr auto;
+			row-gap: 4px;
+		}
+		.hbars :global(.htrack) {
+			grid-column: 1 / -1;
+			grid-row: 2;
+		}
+	}
+	details {
+		margin-top: 12px;
+		font-size: 14px;
+	}
+	summary {
+		cursor: pointer;
+		color: var(--accent);
+	}
+	.table-wrap {
+		overflow-x: auto;
+		margin-top: 10px;
+	}
+	table {
+		border-collapse: collapse;
+		width: 100%;
+		font-variant-numeric: tabular-nums;
+	}
+	th,
+	td {
+		border-bottom: 1px solid var(--line);
+		padding: 6px 8px;
+		text-align: right;
+		white-space: nowrap;
+	}
+	th:first-child,
+	td:first-child {
+		text-align: left;
+	}
+	.how ul {
+		margin: 8px 0 12px;
+		padding-left: 18px;
+	}
+	.how li {
+		margin-bottom: 4px;
+	}
+	.tip {
+		position: fixed;
+		z-index: 50;
+		pointer-events: none;
+		background: var(--text);
+		color: var(--bg);
+		font-size: 13px;
+		line-height: 1.45;
+		padding: 8px 10px;
+		border-radius: 8px;
+		box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+		max-width: 240px;
+	}
+	.tip[hidden] {
+		display: none;
+	}
+</style>
