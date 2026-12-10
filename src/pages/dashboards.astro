@@ -2,7 +2,7 @@
 import Base from '../layouts/Base.astro';
 
 // Página estática: os números vêm de /api/metrics (GraphQL Analytics API da Cloudflare),
-// buscados no navegador. Para ver o layout sem token, abra /dashboards?demo=1.
+// buscados no navegador conforme os filtros. Para ver o layout sem token, abra /dashboards?demo=1.
 ---
 
 <Base
@@ -20,6 +20,29 @@ import Base from '../layouts/Base.astro';
 			</p>
 		</div>
 
+		<form class="card filters no-print" id="filters" aria-label="Filtros dos dashboards">
+			<label>
+				<span>Período</span>
+				<select name="period">
+					<option value="24h">Últimas 24 horas</option>
+					<option value="7d">Últimos 7 dias</option>
+					<option value="30d" selected>Últimos 30 dias</option>
+				</select>
+			</label>
+			<label>
+				<span>Tipo de requisição</span>
+				<select name="type">
+					<option value="all" selected>Todas</option>
+					<option value="pages">Páginas (HTML)</option>
+					<option value="static">Arquivos estáticos (CSS, JS, imagens, fontes)</option>
+					<option value="api">API (/api/*)</option>
+					<option value="4xx">Erros 4xx</option>
+					<option value="5xx">Erros 5xx</option>
+				</select>
+			</label>
+			<p class="meta filter-note" id="filter-note"></p>
+		</form>
+
 		<p id="dash-status" class="meta" role="status">Carregando dados da Cloudflare…</p>
 
 		<div id="dash" hidden>
@@ -28,8 +51,8 @@ import Base from '../layouts/Base.astro';
 			<section class="card panel">
 				<div class="panel-head">
 					<div>
-						<h2>Requisições por dia</h2>
-						<p class="meta">Últimos 30 dias, separando o que saiu do cache da borda do que foi até a origem.</p>
+						<h2 id="title-requests">Requisições por dia</h2>
+						<p class="meta" id="sub-requests"></p>
 					</div>
 					<div class="legend" aria-hidden="true">
 						<span><i class="sw sw-1"></i>Sem cache</span>
@@ -39,48 +62,53 @@ import Base from '../layouts/Base.astro';
 				<div class="chart" id="chart-requests"></div>
 				<details class="no-print">
 					<summary>Ver dados em tabela</summary>
-					<div class="table-wrap"><table id="table-daily"></table></div>
+					<div class="table-wrap"><table id="table-series"></table></div>
 				</details>
 			</section>
 
 			<section class="card panel">
-				<h2>Visitantes únicos por dia</h2>
-				<p class="meta">IPs distintos por dia, como a Cloudflare conta. Inclui robôs e rastreadores.</p>
-				<div class="chart" id="chart-uniques"></div>
+				<h2 id="title-visits">Visitas por dia</h2>
+				<p class="meta" id="sub-visits"></p>
+				<div class="chart" id="chart-visits"></div>
 			</section>
 
 			<div class="two">
 				<section class="card panel">
 					<h2>Países de origem</h2>
-					<p class="meta">Top 10 por requisições, 30 dias.</p>
+					<p class="meta" id="sub-countries"></p>
 					<div id="list-countries" class="hbars"></div>
 				</section>
 				<section class="card panel">
 					<h2>Status HTTP</h2>
-					<p class="meta">Respostas entregues pela borda, 30 dias.</p>
+					<p class="meta" id="sub-status"></p>
 					<div id="list-status" class="hbars"></div>
 				</section>
 			</div>
 
-			<section class="card panel">
-				<h2>Segurança</h2>
-				<p class="meta" id="security-sub">Eventos do firewall (WAF, regras e proteções gerenciadas) por ação e origem.</p>
-				<div id="list-security" class="hbars"></div>
-			</section>
+			<div class="two">
+				<section class="card panel">
+					<h2>Tipos de conteúdo</h2>
+					<p class="meta" id="sub-content"></p>
+					<div id="list-content" class="hbars"></div>
+				</section>
+				<section class="card panel">
+					<h2>Segurança</h2>
+					<p class="meta" id="security-sub"></p>
+					<div id="list-security" class="hbars"></div>
+				</section>
+			</div>
 
 			<section class="card panel how">
 				<h2>Como funciona</h2>
 				<ul>
 					<li>
 						Um endpoint no próprio Worker do site consulta a <strong>GraphQL Analytics API</strong> com um token
-						de leitura restrito a este domínio.
+						de leitura restrito a este domínio, aplicando o período e o tipo de requisição escolhidos.
 					</li>
+					<li>Só números agregados saem dali — nenhum IP ou dado de visitante é exposto.</li>
 					<li>
-						Só números agregados saem dali — nenhum IP ou dado de visitante é exposto.
-					</li>
-					<li>
-						A resposta fica no <strong>cache da Cloudflare por 15 minutos</strong>, para não estourar o limite de
-						consultas da API.
+						Cada combinação de filtros fica no <strong>cache da Cloudflare por 15 minutos</strong>, para não
+						estourar o limite de consultas da API.
 					</li>
 					<li>Os gráficos são SVG desenhados no navegador, sem bibliotecas externas.</li>
 				</ul>
@@ -92,31 +120,20 @@ import Base from '../layouts/Base.astro';
 </Base>
 
 <script>
-	type Daily = {
-		date: string;
-		requests: number;
-		cachedRequests: number;
-		pageViews: number;
-		uniques: number;
-		threats: number;
-		bytes: number;
-	};
+	type Point = { t: string; requests: number; cachedRequests: number; visits: number; bytes: number };
 	type Metrics = {
 		generatedAt: string;
-		period: { from: string; to: string };
-		totals: {
-			requests: number;
-			cachedRequests: number;
-			bytes: number;
-			cachedBytes: number;
-			pageViews: number;
-			threats: number;
-			uniques: number;
-		};
-		daily: Daily[];
-		countries: { code: string; requests: number; threats: number }[];
+		period: { key: string; label: string; granularity: 'hour' | 'day'; from: string; to: string };
+		type: string;
+		typeLabel: string;
+		source?: string;
+		visitsLabel: string;
+		totals: { requests: number; cachedRequests: number; visits: number; bytes: number; cachedBytes: number };
+		series: Point[];
+		countries: { code: string; requests: number }[];
 		status: { code: number; requests: number }[];
-		security: { window: string; items: { action: string; source: string; count: number }[] } | null;
+		contentTypes: { type: string; requests: number }[];
+		security: { action: string; source: string; count: number }[] | null;
 		demo?: boolean;
 	};
 
@@ -136,9 +153,19 @@ import Base from '../layouts/Base.astro';
 			return code;
 		}
 	};
-	const shortDate = (iso: string) => {
-		const [, m, d] = iso.split('-');
+	const pad = (n: number) => String(n).padStart(2, '0');
+	// Rótulos curtos no fuso do visitante: "15h" para horas, "10/12" para dias.
+	const shortLabel = (t: string, g: 'hour' | 'day') => {
+		if (g === 'hour') return `${pad(new Date(t).getHours())}h`;
+		const [, m, d] = t.split('-');
 		return `${d}/${m}`;
+	};
+	const longLabel = (t: string, g: 'hour' | 'day') => {
+		if (g === 'hour') {
+			const d = new Date(t);
+			return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}h`;
+		}
+		return shortLabel(t, g);
 	};
 	const bytes = (n: number) => {
 		const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -164,6 +191,29 @@ import Base from '../layouts/Base.astro';
 		allow: 'Permitido',
 		connection_close: 'Conexão encerrada',
 	};
+	const CONTENT: Record<string, string> = {
+		html: 'HTML',
+		css: 'CSS',
+		js: 'JavaScript',
+		javascript: 'JavaScript',
+		json: 'JSON',
+		png: 'Imagem PNG',
+		jpeg: 'Imagem JPEG',
+		jpg: 'Imagem JPEG',
+		gif: 'Imagem GIF',
+		svg: 'Imagem SVG',
+		webp: 'Imagem WebP',
+		avif: 'Imagem AVIF',
+		ico: 'Ícone',
+		woff: 'Fonte',
+		woff2: 'Fonte',
+		ttf: 'Fonte',
+		otf: 'Fonte',
+		xml: 'XML',
+		txt: 'Texto',
+		plain: 'Texto',
+		empty: 'Sem corpo',
+	};
 	const statusClass = (c: number) =>
 		c >= 500 ? 'erro do servidor' : c >= 400 ? 'erro do cliente' : c >= 300 ? 'redirecionamento' : c >= 200 ? 'sucesso' : '';
 
@@ -186,11 +236,14 @@ import Base from '../layouts/Base.astro';
 		return [1, 2, 2.5, 5, 10].map((m) => m * p).find((m) => m >= v)!;
 	}
 
+	const observers = new WeakMap<HTMLElement, ResizeObserver>();
+
 	function barChart(
 		el: HTMLElement,
-		days: Daily[],
-		series: { key: (d: Daily) => number; cls: string; label: string }[],
-		tipFor: (d: Daily) => string,
+		points: Point[],
+		g: 'hour' | 'day',
+		series: { key: (d: Point) => number; cls: string; label: string }[],
+		tipFor: (d: Point) => string,
 	) {
 		const draw = () => {
 			const W = Math.max(280, el.clientWidth);
@@ -198,20 +251,20 @@ import Base from '../layouts/Base.astro';
 			const m = { t: 12, r: 8, b: 26, l: 44 };
 			const iw = W - m.l - m.r;
 			const ih = H - m.t - m.b;
-			const totals = days.map((d) => series.reduce((s, se) => s + se.key(d), 0));
+			const totals = points.map((d) => series.reduce((s, se) => s + se.key(d), 0));
 			const max = niceMax(Math.max(0, ...totals));
-			const step = iw / Math.max(1, days.length);
+			const step = iw / Math.max(1, points.length);
 			const bw = Math.max(2, Math.min(22, step - 2));
 			const y = (v: number) => m.t + ih - (v / max) * ih;
 
-			let svg = `<svg width="${W}" height="${H}" role="img" aria-label="${esc(series.map((s) => s.label).join(' e '))} por dia">`;
+			let svg = `<svg width="${W}" height="${H}" role="img" aria-label="${esc(series.map((s) => s.label).join(' e '))}">`;
 			for (let i = 0; i <= 4; i++) {
 				const v = (max / 4) * i;
 				svg += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}"/>`;
 				svg += `<text class="axis" x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${compact.format(v)}</text>`;
 			}
-			const every = Math.ceil(days.length / Math.max(2, Math.floor(iw / 56)));
-			days.forEach((d, i) => {
+			const every = Math.ceil(points.length / Math.max(2, Math.floor(iw / 56)));
+			points.forEach((d, i) => {
 				const cx = m.l + step * i + step / 2;
 				let base = 0;
 				series.forEach((se, si) => {
@@ -226,11 +279,11 @@ import Base from '../layouts/Base.astro';
 					}
 					base += v;
 				});
-				const last = i === days.length - 1;
-				if ((i % every === 0 && days.length - 1 - i >= every) || last) {
+				const last = i === points.length - 1;
+				if ((i % every === 0 && points.length - 1 - i >= every) || last) {
 					const anchor = last ? 'end' : 'middle';
 					const tx = last ? Math.min(cx + bw / 2, W - m.r) : cx;
-					svg += `<text class="axis" x="${tx}" y="${H - 8}" text-anchor="${anchor}">${shortDate(d.date)}</text>`;
+					svg += `<text class="axis" x="${tx}" y="${H - 8}" text-anchor="${anchor}">${shortLabel(d.t, g)}</text>`;
 				}
 				svg += `<rect class="hit" data-i="${i}" x="${m.l + step * i}" y="${m.t}" width="${step}" height="${ih}"/>`;
 			});
@@ -238,7 +291,7 @@ import Base from '../layouts/Base.astro';
 			el.innerHTML = svg;
 
 			el.querySelectorAll<SVGRectElement>('.hit').forEach((r) => {
-				const d = days[Number(r.dataset.i)];
+				const d = points[Number(r.dataset.i)];
 				const move = (e: PointerEvent) => showTip(tipFor(d), e.clientX, e.clientY);
 				r.addEventListener('pointermove', move);
 				r.addEventListener('pointerenter', move);
@@ -246,7 +299,10 @@ import Base from '../layouts/Base.astro';
 			});
 		};
 		draw();
-		new ResizeObserver(() => draw()).observe(el);
+		observers.get(el)?.disconnect();
+		const ro = new ResizeObserver(() => draw());
+		ro.observe(el);
+		observers.set(el, ro);
 	}
 
 	function roundTop(x: number, y: number, w: number, h: number, r: number) {
@@ -255,7 +311,7 @@ import Base from '../layouts/Base.astro';
 	}
 
 	// ---------- barras horizontais em HTML ----------
-	function hbars(el: HTMLElement, rows: { label: string; hint?: string; value: number; extra?: string }[], empty: string) {
+	function hbars(el: HTMLElement, rows: { label: string; hint?: string; value: number }[], empty: string) {
 		if (!rows.length) {
 			el.innerHTML = `<p class="empty">${esc(empty)}</p>`;
 			return;
@@ -275,143 +331,278 @@ import Base from '../layouts/Base.astro';
 
 	function render(d: Metrics) {
 		const t = d.totals;
-		const days = d.daily.length || 1;
+		const g = d.period.granularity;
+		const per = g === 'hour' ? 'por hora' : 'por dia';
+		const scope = `${d.typeLabel.toLowerCase() === 'todas' ? 'todas as requisições' : d.typeLabel}, últimos ${d.period.label}`;
+		const threats = d.security ? d.security.reduce((s, x) => s + x.count, 0) : null;
+
 		const kpis = [
-			{ label: 'Requisições', value: compact.format(t.requests), note: '30 dias' },
-			{ label: 'Visitantes únicos', value: compact.format(Math.round(t.uniques / days)), note: 'média por dia' },
+			{ label: 'Requisições', value: compact.format(t.requests), note: `últimos ${d.period.label}` },
+			{ label: d.visitsLabel, value: compact.format(t.visits), note: `últimos ${d.period.label}` },
 			{ label: 'Taxa de cache', value: t.requests ? pct.format(t.cachedRequests / t.requests) : '—', note: 'das requisições' },
 			{ label: 'Banda servida', value: bytes(t.bytes), note: `${t.bytes ? pct.format(t.cachedBytes / t.bytes) : '—'} do cache` },
-			{ label: 'Ameaças', value: nf.format(t.threats), note: 'barradas pela borda' },
+			{ label: 'Eventos de segurança', value: threats === null ? '—' : nf.format(threats), note: 'firewall da borda' },
 		];
 		$('kpis').innerHTML = kpis
-			.map((k) => `<div class="card kpi"><div class="kl">${k.label}</div><div class="kv">${k.value}</div><div class="kn">${k.note}</div></div>`)
+			.map((k) => `<div class="card kpi"><div class="kl">${esc(k.label)}</div><div class="kv">${k.value}</div><div class="kn">${esc(k.note)}</div></div>`)
 			.join('');
 
+		$('title-requests').textContent = `Requisições ${per}`;
+		$('sub-requests').textContent = `${scope}. Separa o que saiu do cache da borda do que foi até a origem.`;
 		barChart(
 			$('chart-requests'),
-			d.daily,
+			d.series,
+			g,
 			[
 				{ key: (x) => x.requests - x.cachedRequests, cls: 's1', label: 'Requisições sem cache' },
 				{ key: (x) => x.cachedRequests, cls: 's2', label: 'Requisições servidas do cache' },
 			],
 			(x) =>
-				`<strong>${shortDate(x.date)}</strong><br>${nf.format(x.requests)} requisições<br>` +
+				`<strong>${longLabel(x.t, g)}</strong><br>${nf.format(x.requests)} requisições<br>` +
 				`${nf.format(x.cachedRequests)} do cache (${x.requests ? pct.format(x.cachedRequests / x.requests) : '—'})`,
 		);
+
+		$('title-visits').textContent = `${d.visitsLabel} ${per}`;
+		$('sub-visits').textContent =
+			d.source === 'rollup'
+				? 'IPs distintos por dia, como a Cloudflare conta. Inclui robôs e rastreadores.'
+				: `${scope}. Uma visita é uma requisição de página que chegou sem vir de outra página do site (ex.: busca, link externo).`;
 		barChart(
-			$('chart-uniques'),
-			d.daily,
-			[{ key: (x) => x.uniques, cls: 's1', label: 'Visitantes únicos' }],
-			(x) => `<strong>${shortDate(x.date)}</strong><br>${nf.format(x.uniques)} visitantes únicos<br>${nf.format(x.pageViews)} páginas vistas`,
+			$('chart-visits'),
+			d.series,
+			g,
+			[{ key: (x) => x.visits, cls: 's1', label: d.visitsLabel }],
+			(x) => `<strong>${longLabel(x.t, g)}</strong><br>${nf.format(x.visits)} ${d.visitsLabel.toLowerCase()}`,
 		);
 
-		$('table-daily').innerHTML =
-			'<thead><tr><th>Dia</th><th>Requisições</th><th>Do cache</th><th>Visitantes únicos</th><th>Páginas vistas</th><th>Ameaças</th></tr></thead><tbody>' +
-			d.daily
+		$('table-series').innerHTML =
+			`<thead><tr><th>${g === 'hour' ? 'Hora' : 'Dia'}</th><th>Requisições</th><th>Do cache</th><th>${esc(d.visitsLabel)}</th><th>Banda</th></tr></thead><tbody>` +
+			d.series
 				.map(
 					(x) =>
-						`<tr><td>${shortDate(x.date)}</td><td>${nf.format(x.requests)}</td><td>${nf.format(x.cachedRequests)}</td><td>${nf.format(x.uniques)}</td><td>${nf.format(x.pageViews)}</td><td>${nf.format(x.threats)}</td></tr>`,
+						`<tr><td>${longLabel(x.t, g)}</td><td>${nf.format(x.requests)}</td><td>${nf.format(x.cachedRequests)}</td><td>${nf.format(x.visits)}</td><td>${bytes(x.bytes)}</td></tr>`,
 				)
 				.join('') +
 			'</tbody>';
 
+		$('sub-countries').textContent = `Top 10 por requisições — ${scope}.`;
 		hbars(
 			$('list-countries'),
 			d.countries.map((c) => ({ label: countryName(c.code), value: c.requests })),
-			'Sem dados de país no período.',
+			'Sem requisições para este filtro no período.',
 		);
+		$('sub-status').textContent = `Respostas entregues pela borda — ${scope}.`;
 		hbars(
 			$('list-status'),
 			d.status.map((s) => ({ label: String(s.code), hint: statusClass(s.code), value: s.requests })),
-			'Sem dados de status no período.',
+			'Sem requisições para este filtro no período.',
+		);
+		$('sub-content').textContent = `O que foi entregue — ${scope}.`;
+		hbars(
+			$('list-content'),
+			d.contentTypes.map((c) => ({ label: CONTENT[c.type] ?? c.type, hint: CONTENT[c.type] ? c.type : undefined, value: c.requests })),
+			'Sem requisições para este filtro no período.',
 		);
 
 		if (!d.security) {
-			$('security-sub').textContent = 'Eventos do firewall indisponíveis para este plano no momento.';
+			$('security-sub').textContent = 'Eventos do firewall indisponíveis para este período no plano atual.';
 			$('list-security').innerHTML = '';
 		} else {
-			$('security-sub').textContent = `Eventos do firewall (WAF, regras e proteções gerenciadas) por ação e origem — últimos ${d.security.window}.`;
+			$('security-sub').textContent = `Firewall (WAF, regras e proteções gerenciadas) por ação e origem — últimos ${d.period.label}. Não depende do tipo de requisição.`;
 			hbars(
 				$('list-security'),
-				d.security.items.map((s) => ({ label: ACTIONS[s.action] ?? s.action, hint: s.source, value: s.count })),
-				`Nenhum evento de segurança nos últimos ${d.security.window}. Tráfego tranquilo.`,
+				d.security.map((s) => ({ label: ACTIONS[s.action] ?? s.action, hint: s.source, value: s.count })),
+				`Nenhum evento de segurança nos últimos ${d.period.label}. Tráfego tranquilo.`,
 			);
 		}
 
 		const when = new Date(d.generatedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
-		$('generated').textContent = d.demo
-			? 'Dados de exemplo (modo demonstração).'
-			: `Dados consultados em ${when}. Período: ${shortDate(d.period.from)} a ${shortDate(d.period.to)}.`;
+		$('generated').textContent = d.demo ? 'Dados de exemplo (modo demonstração).' : `Dados consultados em ${when}.`;
+		$('filter-note').textContent =
+			d.source === 'rollup' ? 'Mostrando o agregado diário da Cloudflare (o detalhado não respondeu).' : '';
 		$('dash-status').textContent = d.demo ? 'Modo demonstração: os números abaixo são fictícios.' : '';
 		$('dash-status').hidden = !d.demo;
 		$('dash').hidden = false;
+		$('dash').removeAttribute('aria-busy');
 	}
 
-	// Dados fictícios só para visualizar o layout (/dashboards?demo=1).
-	function demoData(): Metrics {
-		const daily: Daily[] = [];
+	// ---------- dados fictícios só para visualizar o layout (/dashboards?demo=1) ----------
+	const TYPE_LABELS: Record<string, string> = {
+		all: 'Todas',
+		pages: 'Páginas (HTML)',
+		static: 'Arquivos estáticos',
+		api: 'API (/api/*)',
+		'4xx': 'Erros 4xx',
+		'5xx': 'Erros 5xx',
+	};
+	function demoData(period: string, type: string): Metrics {
+		const hourly = period === '24h';
+		const n = hourly ? 24 : period === '7d' ? 7 : 30;
+		const share: Record<string, number> = { all: 1, pages: 0.32, static: 0.55, api: 0.04, '4xx': 0.06, '5xx': 0.004 };
+		const k = share[type] ?? 1;
+		const series: Point[] = [];
 		const now = Date.now();
-		for (let i = 29; i >= 0; i--) {
-			const date = new Date(now - i * 86400000).toISOString().slice(0, 10);
-			const requests = Math.round(300 + 200 * Math.sin(i / 3) ** 2 + ((i * 37) % 90));
-			const uniques = Math.round(requests / 9);
-			daily.push({ date, requests, cachedRequests: Math.round(requests * 0.62), pageViews: uniques * 2, uniques, threats: i % 6 === 0 ? 3 : 0, bytes: requests * 48000 });
+		for (let i = n - 1; i >= 0; i--) {
+			const ts = hourly ? new Date(now - i * 3600000) : new Date(now - i * 86400000);
+			const t = hourly ? ts.toISOString().slice(0, 13) + ':00:00Z' : ts.toISOString().slice(0, 10);
+			const baseV = hourly ? 12 + 10 * Math.sin((ts.getUTCHours() - 6) / 3.8) ** 2 : 300 + 200 * Math.sin(i / 3) ** 2 + ((i * 37) % 90);
+			const requests = Math.max(0, Math.round(baseV * k));
+			series.push({
+				t,
+				requests,
+				cachedRequests: Math.round(requests * (type === 'static' ? 0.9 : type === 'pages' ? 0.35 : type === 'all' ? 0.62 : 0)),
+				visits: Math.round((baseV / 9) * (type === 'all' || type === 'pages' ? 1 : 0)),
+				bytes: requests * (type === 'static' ? 90000 : 30000),
+			});
 		}
-		const sum = (f: (d: Daily) => number) => daily.reduce((s, d) => s + f(d), 0);
+		const sum = (f: (d: Point) => number) => series.reduce((s, d) => s + f(d), 0);
+		const tot = sum((d) => d.requests);
+		const scale = (arr: { v: number }[]) => arr.map((x) => Math.round((x.v * tot) / 100));
+		const [br, us, de, nl] = scale([{ v: 58 }, { v: 29 }, { v: 7 }, { v: 6 }]);
+		const statusByType: Record<string, { code: number; requests: number }[]> = {
+			'4xx': [
+				{ code: 404, requests: Math.round(tot * 0.92) },
+				{ code: 403, requests: Math.round(tot * 0.08) },
+			],
+			'5xx': [{ code: 502, requests: tot }],
+		};
+		const contentByType: Record<string, { type: string; requests: number }[]> = {
+			pages: [{ type: 'html', requests: tot }],
+			api: [{ type: 'json', requests: tot }],
+			static: [
+				{ type: 'css', requests: Math.round(tot * 0.3) },
+				{ type: 'js', requests: Math.round(tot * 0.28) },
+				{ type: 'svg', requests: Math.round(tot * 0.24) },
+				{ type: 'woff', requests: Math.round(tot * 0.18) },
+			],
+		};
+		const label = { '24h': '24 horas', '7d': '7 dias', '30d': '30 dias' }[period] ?? '30 dias';
 		return {
 			demo: true,
 			generatedAt: new Date().toISOString(),
-			period: { from: daily[0].date, to: daily[daily.length - 1].date },
+			period: { key: period, label, granularity: hourly ? 'hour' : 'day', from: series[0].t, to: series[series.length - 1].t },
+			type,
+			typeLabel: TYPE_LABELS[type] ?? 'Todas',
+			source: 'adaptive',
+			visitsLabel: 'Visitas',
 			totals: {
-				requests: sum((d) => d.requests),
+				requests: tot,
 				cachedRequests: sum((d) => d.cachedRequests),
+				visits: sum((d) => d.visits),
 				bytes: sum((d) => d.bytes),
 				cachedBytes: Math.round(sum((d) => d.bytes) * 0.7),
-				pageViews: sum((d) => d.pageViews),
-				threats: sum((d) => d.threats),
-				uniques: sum((d) => d.uniques),
 			},
-			daily,
-			countries: [
-				{ code: 'BR', requests: 6200, threats: 0 },
-				{ code: 'US', requests: 3100, threats: 4 },
-				{ code: 'DE', requests: 640, threats: 2 },
-				{ code: 'NL', requests: 410, threats: 0 },
-				{ code: 'SG', requests: 220, threats: 1 },
-				{ code: 'XX', requests: 90, threats: 0 },
+			series,
+			countries: tot
+				? [
+						{ code: 'BR', requests: br },
+						{ code: 'US', requests: us },
+						{ code: 'DE', requests: de },
+						{ code: 'NL', requests: nl },
+					]
+				: [],
+			status: statusByType[type] ?? [
+				{ code: 200, requests: Math.round(tot * 0.8) },
+				{ code: 304, requests: Math.round(tot * 0.12) },
+				{ code: 404, requests: Math.round(tot * 0.06) },
+				{ code: 301, requests: Math.round(tot * 0.02) },
 			],
-			status: [
-				{ code: 200, requests: 8400 },
-				{ code: 304, requests: 1300 },
-				{ code: 404, requests: 610 },
-				{ code: 301, requests: 240 },
-				{ code: 403, requests: 18 },
-			],
-			security: {
-				window: '30 dias',
-				items: [
-					{ action: 'managed_challenge', source: 'botFight', count: 14 },
-					{ action: 'block', source: 'firewallManaged', count: 6 },
-				],
-			},
+			contentTypes: contentByType[type] ?? [
+				{ type: 'css', requests: Math.round(tot * 0.17) },
+				{ type: 'html', requests: Math.round(tot * 0.32) },
+				{ type: 'js', requests: Math.round(tot * 0.15) },
+				{ type: 'svg', requests: Math.round(tot * 0.13) },
+				{ type: 'json', requests: Math.round(tot * 0.04) },
+			].sort((a, b) => b.requests - a.requests),
+			security: [
+				{ action: 'managed_challenge', source: 'botFight', count: hourly ? 1 : period === '7d' ? 4 : 14 },
+				{ action: 'block', source: 'firewallManaged', count: hourly ? 0 : period === '7d' ? 2 : 6 },
+			].filter((s) => s.count > 0),
 		};
 	}
 
+	// ---------- filtros ----------
+	const form = $('filters') as HTMLFormElement;
+	const periodSel = form.elements.namedItem('period') as HTMLSelectElement;
+	const typeSel = form.elements.namedItem('type') as HTMLSelectElement;
+	const params = new URLSearchParams(location.search);
+	const isDemo = params.has('demo');
+	if (params.get('period') && [...periodSel.options].some((o) => o.value === params.get('period'))) periodSel.value = params.get('period')!;
+	if (params.get('type') && [...typeSel.options].some((o) => o.value === params.get('type'))) typeSel.value = params.get('type')!;
+
+	let seq = 0;
 	async function load() {
-		if (new URLSearchParams(location.search).has('demo')) return render(demoData());
+		const period = periodSel.value;
+		const type = typeSel.value;
+
+		// Mantém os filtros no endereço, para dar para compartilhar o link.
+		const q = new URLSearchParams();
+		if (isDemo) q.set('demo', '1');
+		if (period !== '30d') q.set('period', period);
+		if (type !== 'all') q.set('type', type);
+		history.replaceState(null, '', q.toString() ? `?${q}` : location.pathname);
+
+		if (isDemo) return render(demoData(period, type));
+
+		const my = ++seq;
+		$('dash').setAttribute('aria-busy', 'true');
+		$('dash-status').hidden = false;
+		$('dash-status').textContent = 'Atualizando…';
 		try {
-			const res = await fetch('/api/metrics');
+			const res = await fetch(`/api/metrics?period=${encodeURIComponent(period)}&type=${encodeURIComponent(type)}`);
 			const body = await res.json();
 			if (!res.ok || body.error) throw new Error(body.error || `HTTP ${res.status}`);
-			render(body as Metrics);
+			if (my === seq) render(body as Metrics);
 		} catch (e) {
+			if (my !== seq) return;
 			$('dash-status').textContent = `Não foi possível carregar os dashboards agora. ${(e as Error).message}`;
 		}
 	}
+	form.addEventListener('change', load);
+	form.addEventListener('submit', (e) => e.preventDefault());
 	load();
 </script>
 
 <style>
+	.filters {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		gap: 16px 20px;
+		padding: 16px 20px;
+		margin-bottom: 20px;
+	}
+	.filters label {
+		display: grid;
+		gap: 4px;
+		font-size: 13px;
+		color: var(--muted);
+		font-weight: 600;
+	}
+	.filters select {
+		font: inherit;
+		font-size: 15px;
+		font-weight: 400;
+		color: var(--text);
+		background: var(--bg);
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		padding: 8px 12px;
+		min-width: 200px;
+		cursor: pointer;
+	}
+	.filters select:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 1px;
+	}
+	.filter-note {
+		margin: 0;
+		flex: 1 1 200px;
+	}
+	#dash[aria-busy='true'] {
+		opacity: 0.55;
+		transition: opacity 0.15s;
+	}
 	.panel {
 		margin-bottom: 20px;
 	}
